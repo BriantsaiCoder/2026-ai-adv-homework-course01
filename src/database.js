@@ -52,7 +52,10 @@ function initializeDatabase() {
       recipient_address TEXT NOT NULL,
       total_amount INTEGER NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'failed')),
-
+      merchant_trade_no TEXT,
+      ecpay_trade_no TEXT,
+      payment_type TEXT,
+      paid_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
@@ -68,9 +71,30 @@ function initializeDatabase() {
     );
   `);
 
+  // Idempotent migration: 既有 database.sqlite 不會套用上方 CREATE TABLE 的新欄位，
+  // 逐欄 ALTER TABLE；欄位已存在時 SQLite 會拋錯，視為已套用而忽略。
+  migrateOrdersPaymentColumns();
+
   // Seed data
   seedAdminUser();
   seedProducts();
+}
+
+function migrateOrdersPaymentColumns() {
+  const columns = [
+    'merchant_trade_no TEXT',
+    'ecpay_trade_no TEXT',
+    'payment_type TEXT',
+    'paid_at TEXT'
+  ];
+  for (const column of columns) {
+    const statement = 'ALTER TABLE orders ADD COLUMN ' + column;
+    try {
+      db.exec(statement);
+    } catch (err) {
+      // 欄位已存在 — 預期內，不需處理
+    }
+  }
 }
 
 function seedAdminUser() {

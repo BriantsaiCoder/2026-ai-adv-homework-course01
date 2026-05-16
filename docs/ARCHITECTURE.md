@@ -23,7 +23,8 @@
 | `/api/auth` | `authRoutes.js` | 公開 / JWT | 註冊、登入、查詢個人資料 |
 | `/api/products` | `productRoutes.js` | 公開 | 商品列表（分頁）、商品詳情 |
 | `/api/cart` | `cartRoutes.js` | dualAuth | 購物車 CRUD（支援訪客 session） |
-| `/api/orders` | `orderRoutes.js` | JWT | 建立 / 查詢訂單、模擬付款 |
+| `/api/orders` | `orderRoutes.js` | JWT | 建立 / 查詢訂單、發起綠界付款、查詢驗證 |
+| `/api/ecpay` | `ecpayRoutes.js` | 公開 | 綠界付款結果通知（ReturnURL） |
 | `/api/admin/products` | `adminProductRoutes.js` | JWT + admin | 商品管理 CRUD |
 | `/api/admin/orders` | `adminOrderRoutes.js` | JWT + admin | 訂單管理查詢 |
 | `/` | `pageRoutes.js` | 公開 | EJS 前台 / 後台頁面 |
@@ -103,6 +104,10 @@
 | `recipient_name` / `recipient_email` / `recipient_address` | TEXT | NOT NULL |
 | `total_amount` | INTEGER | NOT NULL |
 | `status` | TEXT | NOT NULL DEFAULT 'pending', CHECK IN ('pending','paid','failed') |
+| `merchant_trade_no` | TEXT | 綠界交易編號，發起付款時產生 |
+| `ecpay_trade_no` | TEXT | 綠界回傳的交易序號（付款成功後寫入） |
+| `payment_type` | TEXT | 綠界回傳的付款方式（付款成功後寫入） |
+| `paid_at` | TEXT | 付款完成時間（綠界回傳） |
 | `created_at` | TEXT | NOT NULL DEFAULT datetime('now') |
 
 ### `order_items`
@@ -123,11 +128,18 @@
 
 ## 第三方整合
 
-### 金流（現況）
+### 金流 — 綠界 ECPay 全方位金流 AIO
 
-- `.env.example` 已備妥 ECPay（綠界）設定鍵（`ECPAY_MERCHANT_ID` / `ECPAY_HASH_KEY` / `ECPAY_HASH_IV` / `ECPAY_ENV`）
-- **目前付款為模擬流程**：`PATCH /api/orders/:id/pay` 接受 `action: success | fail`，直接把訂單狀態改為 `paid` / `failed`
-- 尚未實際串接 ECPay API（無 CheckMacValue、無導轉、無 callback）
+- 封裝於 `src/services/ecpayService.js`：CheckMacValue（CMV-SHA256）計算與驗證、結帳參數產生、主動查詢。零新依賴（Node 內建 `crypto` + 全域 `fetch`）
+- 設定鍵：`ECPAY_MERCHANT_ID` / `ECPAY_HASH_KEY` / `ECPAY_HASH_IV` / `ECPAY_ENV`（`staging` → 測試環境 domain）/ `BASE_URL`
+- 付款方式僅開放信用卡（`ChoosePayment=Credit`）
+- **本地端架構**：本專案僅運行於本地端，綠界的 Server Notify（ReturnURL）無法送達 localhost。
+  付款結果**不依賴 callback**，改由本地端主動呼叫綠界 `QueryTradeInfo/V5` 查詢、驗證
+  CheckMacValue 後更新訂單狀態。`POST /api/ecpay/notify` 仍實作為正確的 ReturnURL 處理器，
+  未來部署至公開環境即可生效。
+- 流程：訂單詳情頁「前往綠界付款」→ `POST /api/orders/:id/payment` 取得結帳參數 → 前端組
+  hidden form 送往綠界結帳頁 → 付款後經 `ClientBackURL` 導回 `/orders/:id?from=ecpay`
+  → 自動 / 手動觸發 `POST /api/orders/:id/payment/verify` 查詢驗證 → 更新訂單
 
 ## OpenAPI 文件
 

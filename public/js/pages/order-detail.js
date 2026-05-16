@@ -11,6 +11,7 @@ createApp({
     const order = ref(null);
     const loading = ref(true);
     const paying = ref(false);
+    const verifying = ref(false);
 
     const statusMap = {
       pending: { label: '待付款', cls: 'bg-apricot/20 text-apricot' },
@@ -20,34 +21,68 @@ createApp({
 
     const paymentMessages = {
       success: { text: '付款成功！感謝您的購買。', cls: 'bg-sage/10 text-sage border border-sage/20' },
-      failed: { text: '付款失敗，請重試。', cls: 'bg-red-50 text-red-600 border border-red-100' },
-      cancel: { text: '付款已取消。', cls: 'bg-apricot/10 text-apricot border border-apricot/20' },
+      failed: { text: '付款失敗，請重新付款。', cls: 'bg-red-50 text-red-600 border border-red-100' },
+      pending: { text: '尚未完成付款，請完成綠界付款或稍後重新確認。', cls: 'bg-apricot/10 text-apricot border border-apricot/20' },
     };
 
-    async function simulatePay(action) {
-      if (!order.value || paying.value) return;
+    // 發起付款：取得綠界結帳參數，組 hidden form 後導向綠界結帳頁
+    async function goToPayment() {
+      if (!order.value || paying.value || verifying.value) return;
       paying.value = true;
       try {
-        const res = await apiFetch('/api/orders/' + order.value.id + '/pay', {
-          method: 'PATCH',
-          body: JSON.stringify({ action })
+        const res = await apiFetch('/api/orders/' + order.value.id + '/payment', { method: 'POST' });
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = res.data.action;
+        Object.entries(res.data.params).forEach(function ([key, value]) {
+          const input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = key;
+          input.value = value;
+          form.appendChild(input);
         });
-        order.value = res.data;
-        paymentResult.value = action === 'success' ? 'success' : 'failed';
+        document.body.appendChild(form);
+        form.submit();
+        // 表單送出後頁面導向綠界，不重設 paying
       } catch (e) {
-        Notification.show('付款處理失敗', 'error');
-      } finally {
+        Notification.show('無法前往付款，請稍後再試', 'error');
         paying.value = false;
       }
     }
 
-    function handlePaySuccess() { simulatePay('success'); }
-    function handlePayFail() { simulatePay('fail'); }
+    // 主動查詢綠界並驗證付款結果
+    async function verifyPayment() {
+      if (!order.value || paying.value || verifying.value) return;
+      verifying.value = true;
+      try {
+        const res = await apiFetch('/api/orders/' + order.value.id + '/payment/verify', { method: 'POST' });
+        order.value = res.data;
+        if (res.data.status === 'paid') {
+          paymentResult.value = 'success';
+          Notification.show('付款成功', 'success');
+        } else if (res.data.status === 'failed') {
+          paymentResult.value = 'failed';
+          Notification.show('付款失敗', 'error');
+        } else {
+          paymentResult.value = 'pending';
+          Notification.show(res.message || '尚未完成付款', 'info');
+        }
+      } catch (e) {
+        Notification.show('無法確認付款結果，請稍後再試', 'error');
+      } finally {
+        verifying.value = false;
+      }
+    }
 
     onMounted(async function () {
       try {
         const res = await apiFetch('/api/orders/' + orderId);
         order.value = res.data;
+        // 自綠界結帳頁返回（ClientBackURL 帶 ?from=ecpay）時自動查詢一次
+        const fromEcpay = new URLSearchParams(window.location.search).get('from') === 'ecpay';
+        if (fromEcpay && order.value && order.value.status === 'pending') {
+          await verifyPayment();
+        }
       } catch (e) {
         Notification.show('載入訂單失敗', 'error');
       } finally {
@@ -55,6 +90,6 @@ createApp({
       }
     });
 
-    return { order, loading, paying, paymentResult, statusMap, paymentMessages, handlePaySuccess, handlePayFail };
+    return { order, loading, paying, verifying, paymentResult, statusMap, paymentMessages, goToPayment, verifyPayment };
   }
 }).mount('#app');

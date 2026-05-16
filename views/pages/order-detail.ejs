@@ -70,22 +70,36 @@
       </table>
     </div>
 
-    <!-- Payment Buttons -->
-    <div v-if="order.status === 'pending'" class="flex gap-4">
-      <button
-        @click="handlePaySuccess"
-        :disabled="paying"
-        class="bg-sage text-white px-8 py-3 rounded-full text-sm font-medium hover:bg-sage/90 transition-colors disabled:opacity-50"
-      >
-        {{ paying ? '處理中...' : '付款成功' }}
-      </button>
-      <button
-        @click="handlePayFail"
-        :disabled="paying"
-        class="bg-red-500 text-white px-8 py-3 rounded-full text-sm font-medium hover:bg-red-600 transition-colors disabled:opacity-50"
-      >
-        {{ paying ? '處理中...' : '付款失敗' }}
-      </button>
+    <!-- Payment Section -->
+    <div v-if="order.status === 'pending'" class="bg-white rounded-2xl shadow-sm p-6">
+      <h2 class="font-medium text-text-primary mb-3">付款</h2>
+      <p class="text-sm text-text-secondary mb-4">此訂單尚未完成付款，請透過綠界 ECPay 完成信用卡付款。</p>
+      <div class="flex flex-wrap gap-4">
+        <button
+          @click="goToPayment"
+          :disabled="paying || verifying"
+          class="bg-rose-primary text-white px-8 py-3 rounded-full text-sm font-medium hover:bg-rose-primary/90 transition-colors disabled:opacity-50"
+        >
+          {{ paying ? '前往綠界中...' : '前往綠界付款' }}
+        </button>
+        <button
+          @click="verifyPayment"
+          :disabled="paying || verifying"
+          class="border border-rose-primary text-rose-primary px-8 py-3 rounded-full text-sm font-medium hover:bg-rose-primary/5 transition-colors disabled:opacity-50"
+        >
+          {{ verifying ? '查詢中...' : '重新確認付款結果' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- Payment Info (paid) -->
+    <div v-else-if="order.status === 'paid'" class="bg-white rounded-2xl shadow-sm p-6">
+      <h2 class="font-medium text-text-primary mb-3">付款資訊</h2>
+      <div class="text-sm space-y-2 text-text-secondary">
+        <p>付款狀態：已付款</p>
+        <p v-if="order.ecpay_trade_no">綠界交易編號：{{ order.ecpay_trade_no }}</p>
+        <p v-if="order.paid_at">付款時間：{{ order.paid_at }}</p>
+      </div>
     </div>
   </template>
 </div>

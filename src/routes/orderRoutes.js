@@ -2,6 +2,7 @@ const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const db = require('../database');
 const authMiddleware = require('../middleware/authMiddleware');
+const ecpayService = require('../services/ecpayService');
 
 const router = express.Router();
 
@@ -12,6 +13,21 @@ function generateOrderNo() {
   const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
   const random = uuidv4().slice(0, 5).toUpperCase();
   return `ORD-${dateStr}-${random}`;
+}
+
+/**
+ * 產生綠界 MerchantTradeNo。綠界僅接受英數字、永久唯一、≤20 字元，
+ * 而本系統 order_no（ORD-... 含連字號）不合規，故另產生此編號。
+ * 格式：FL + 毫秒時戳 base36 + 6 碼亂數，約 16 字元。
+ * @returns {string} MerchantTradeNo
+ */
+function generateMerchantTradeNo() {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let random = '';
+  for (let i = 0; i < 6; i++) {
+    random += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return 'FL' + Date.now().toString(36).toUpperCase() + random;
 }
 
 /**
@@ -311,9 +327,10 @@ router.get('/:id', (req, res) => {
 
 /**
  * @openapi
- * /api/orders/{id}/pay:
- *   patch:
- *     summary: 模擬付款（更新訂單付款狀態）
+ * /api/orders/{id}/payment:
+ *   post:
+ *     summary: 發起綠界付款（產生信用卡結帳參數）
+ *     description: 訂單須為 pending。回傳的 action 與 params 由前端組成 hidden form 送往綠界結帳頁。
  *     tags: [Orders]
  *     security:
  *       - bearerAuth: []
@@ -323,20 +340,85 @@ router.get('/:id', (req, res) => {
  *         required: true
  *         schema:
  *           type: string
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [action]
- *             properties:
- *               action:
- *                 type: string
- *                 enum: [success, fail]
  *     responses:
  *       200:
- *         description: 付款狀態更新成功
+ *         description: 付款參數產生成功
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     action:
+ *                       type: string
+ *                       description: 綠界結帳頁網址
+ *                     params:
+ *                       type: object
+ *                       description: 送往綠界的表單欄位（含 CheckMacValue）
+ *                 error:
+ *                   type: string
+ *                   nullable: true
+ *                 message:
+ *                   type: string
+ *       400:
+ *         description: 訂單狀態不是 pending
+ *       404:
+ *         description: 訂單不存在
+ */
+router.post('/:id/payment', (req, res) => {
+  const userId = req.user.userId;
+  const order = db.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').get(req.params.id, userId);
+  if (!order) {
+    return res.status(404).json({ data: null, error: 'NOT_FOUND', message: '訂單不存在' });
+  }
+
+  if (order.status !== 'pending') {
+    return res.status(400).json({
+      data: null,
+      error: 'INVALID_STATUS',
+      message: '訂單狀態不是 pending，無法付款'
+    });
+  }
+
+  // 每次發起付款重新產生 merchant_trade_no 並寫回訂單
+  const merchantTradeNo = generateMerchantTradeNo();
+  db.prepare('UPDATE orders SET merchant_trade_no = ? WHERE id = ?').run(merchantTradeNo, order.id);
+
+  const items = db.prepare(
+    'SELECT product_name, quantity FROM order_items WHERE order_id = ?'
+  ).all(order.id);
+
+  const { action, params } = ecpayService.buildCheckoutParams({ ...order, items }, merchantTradeNo);
+
+  res.json({
+    data: { action, params },
+    error: null,
+    message: '付款參數產生成功'
+  });
+});
+
+/**
+ * @openapi
+ * /api/orders/{id}/payment/verify:
+ *   post:
+ *     summary: 主動查詢綠界並驗證付款結果
+ *     description: >
+ *       本地端無法接收綠界 Server Notify，故付款後由本端主動呼叫綠界 QueryTradeInfo
+ *       查詢，驗證回傳 CheckMacValue 後更新訂單狀態。已付款的訂單會直接回傳（冪等）。
+ *     tags: [Orders]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: 查詢完成（訂單狀態可能為 pending / paid / failed）
  *         content:
  *           application/json:
  *             schema:
@@ -353,66 +435,89 @@ router.get('/:id', (req, res) => {
  *                       type: integer
  *                     status:
  *                       type: string
- *                     created_at:
+ *                     ecpay_trade_no:
  *                       type: string
+ *                       nullable: true
+ *                     payment_type:
+ *                       type: string
+ *                       nullable: true
+ *                     paid_at:
+ *                       type: string
+ *                       nullable: true
  *                     items:
  *                       type: array
  *                       items:
  *                         type: object
- *                         properties:
- *                           product_name:
- *                             type: string
- *                           product_price:
- *                             type: integer
- *                           quantity:
- *                             type: integer
  *                 error:
  *                   type: string
  *                   nullable: true
  *                 message:
  *                   type: string
  *       400:
- *         description: action 無效或訂單狀態不是 pending
+ *         description: 訂單尚未發起付款
  *       404:
  *         description: 訂單不存在
+ *       502:
+ *         description: 綠界查詢失敗或回應驗證不符
  */
-router.patch('/:id/pay', (req, res) => {
-  const { action } = req.body;
+router.post('/:id/payment/verify', async (req, res) => {
   const userId = req.user.userId;
-
-  const actionMap = { success: 'paid', fail: 'failed' };
-  if (!action || !actionMap[action]) {
-    return res.status(400).json({
-      data: null,
-      error: 'VALIDATION_ERROR',
-      message: 'action 必須為 success 或 fail'
-    });
-  }
-
   const order = db.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').get(req.params.id, userId);
   if (!order) {
     return res.status(404).json({ data: null, error: 'NOT_FOUND', message: '訂單不存在' });
   }
 
-  if (order.status !== 'pending') {
+  const respondWithOrder = (message) => {
+    const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
+    const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+    res.json({ data: { ...updated, items }, error: null, message });
+  };
+
+  // 已付款 — 冪等，直接回傳現況
+  if (order.status === 'paid') {
+    return respondWithOrder('訂單已付款');
+  }
+
+  if (!order.merchant_trade_no) {
     return res.status(400).json({
       data: null,
-      error: 'INVALID_STATUS',
-      message: '訂單狀態不是 pending，無法付款'
+      error: 'PAYMENT_NOT_INITIATED',
+      message: '訂單尚未發起付款'
     });
   }
 
-  const newStatus = actionMap[action];
-  db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(newStatus, order.id);
+  let result;
+  try {
+    result = await ecpayService.queryTradeInfo(order.merchant_trade_no);
+  } catch (err) {
+    // 查詢失敗或 CheckMacValue 不符 — 不更新訂單，回固定訊息不洩漏內部細節
+    return res.status(502).json({
+      data: null,
+      error: 'ECPAY_QUERY_FAILED',
+      message: '無法確認付款結果，請稍後再試'
+    });
+  }
 
-  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
-  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(order.id);
+  if (result.TradeStatus === '1') {
+    // 付款成功 — WHERE status='pending' 確保並發 / 重複查詢時冪等
+    const markPaid = db.transaction(() => {
+      db.prepare(
+        `UPDATE orders
+         SET status = 'paid', payment_type = ?, ecpay_trade_no = ?, paid_at = ?
+         WHERE id = ? AND status = 'pending'`
+      ).run(result.PaymentType || null, result.TradeNo || null, result.PaymentDate || null, order.id);
+    });
+    markPaid();
+    return respondWithOrder('付款成功');
+  }
 
-  res.json({
-    data: { ...updated, items },
-    error: null,
-    message: action === 'success' ? '付款成功' : '付款失敗'
-  });
+  if (result.TradeStatus === '10200095') {
+    db.prepare("UPDATE orders SET status = 'failed' WHERE id = ? AND status = 'pending'").run(order.id);
+    return respondWithOrder('付款失敗');
+  }
+
+  // TradeStatus '0' 或其他 — 維持 pending
+  return respondWithOrder('尚未完成付款');
 });
 
 module.exports = router;

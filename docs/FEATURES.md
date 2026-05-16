@@ -61,12 +61,24 @@
 - `GET /api/orders` — 當前使用者的訂單列表
 - `GET /api/orders/:id` — 訂單詳情（僅限本人訂單，否則 `404`）
 
-### 模擬付款 — `PATCH /api/orders/:id/pay`
-- 請求 body：`action`，值僅允許 `success` 或 `fail`（否則 `400 VALIDATION_ERROR`）
-- 僅 `status` 為 `pending` 的訂單可付款，否則 `400 INVALID_STATUS`
-- `success` → 訂單狀態改 `paid`；`fail` → 改 `failed`
+### 發起綠界付款 — `POST /api/orders/:id/payment`
+- 訂單須為 `pending`，否則 `400 INVALID_STATUS`；訂單不存在或非本人 → `404`
+- 產生 `merchant_trade_no`（綠界交易編號）並寫回訂單；每次發起付款重新產生
+- 回傳 `data: { action, params }`——`action` 為綠界結帳頁網址，`params` 含完整結帳欄位與
+  `CheckMacValue`，由前端組成 hidden form 送往綠界
+
+### 查詢驗證付款結果 — `POST /api/orders/:id/payment/verify`
+- 本地端無法接收綠界 Server Notify，付款結果一律以此端點主動查詢綠界 `QueryTradeInfo/V5` 確認
+- 已 `paid` 的訂單直接回傳現況（冪等）；訂單尚未發起付款 → `400 PAYMENT_NOT_INITIATED`
+- 查詢回應的 `CheckMacValue` 以 `timingSafeEqual` 驗證；驗證不符或查詢失敗 → `502 ECPAY_QUERY_FAILED`，不更新訂單
+- 依綠界 `TradeStatus`：`1` → 訂單改 `paid`（寫入 `ecpay_trade_no` / `payment_type` / `paid_at`）；
+  `10200095` → 改 `failed`；`0` 或其他 → 維持 `pending`
 - 訂單不存在或非本人 → `404`
-- **註**：此為模擬付款，尚未串接 ECPay 實際金流
+
+### 綠界付款結果通知 — `POST /api/ecpay/notify`（公開）
+- 綠界 ReturnURL 處理器：驗證 `CheckMacValue` 且 `RtnCode === '1'` 時冪等更新訂單為 `paid`
+- 無論驗證結果一律回純文字 `1|OK`
+- **註**：本專案僅運行於本地端，綠界通常無法送達此端點；保留為正確處理器，未來部署即生效
 
 ## 管理後台 — 商品（`/api/admin/products`，需 JWT + admin）
 
@@ -98,5 +110,5 @@
 | 商品瀏覽（列表 / 詳情） | 已完成 |
 | 購物車（登入 + 訪客） | 已完成 |
 | 訂單建立 / 查詢 | 已完成 |
-| 付款 | 模擬付款已完成；ECPay 實際串接未完成 |
+| 付款（綠界 ECPay 信用卡） | 已完成 |
 | 管理後台（商品 / 訂單） | 已完成 |
