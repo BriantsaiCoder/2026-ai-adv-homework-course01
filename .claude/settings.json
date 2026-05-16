@@ -1,0 +1,58 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(~/.npm/**)",
+      "Edit(~/.npm/**)"
+    ],
+    "deny": [
+      "Bash(npm publish *)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "network": {
+      "allowLocalBinding": true,
+      "allowedDomains": [
+        "registry.npmjs.org",
+        "*.npmjs.org",
+        "registry.yarnpkg.com",
+        "cdn.jsdelivr.net",
+        "localhost:*"
+      ]
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": ".claude/hooks/protect-files.sh" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": ".claude/hooks/run-tests.sh" },
+          { "type": "command", "command": ".claude/hooks/auto-api-docs.sh" }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          { "type": "command", "command": ".claude/hooks/notify.sh" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": ".claude/hooks/notify.sh" }
+        ]
+      }
+    ]
+  }
+}
